@@ -32,6 +32,10 @@ const IOControlMethodAction ItlNetworkUserClient::sMethods[IOCTL_ID_MAX] {
     sSCAN_RESULT,
     sTX_POWER_LEVEL,
     sNW_BSSID,
+    sJOIN_8021X,
+    sEAPOL_RX,
+    sEAPOL_TX,
+    sPMK,
 };
 
 bool ItlNetworkUserClient::initWithTask(task_t owningTask, void *securityID, UInt32 type, OSDictionary *properties)
@@ -81,7 +85,7 @@ IOReturn ItlNetworkUserClient::externalMethod(uint32_t selector, IOExternalMetho
     bool isSet = selector & IOCTL_MASK;
     selector &= ~IOCTL_MASK;
 //    IOLog("externalMethod invoke. selector=0x%X isSet=%d\n", selector, isSet);
-    if (selector < 0 || selector > IOCTL_ID_MAX) {
+    if (selector >= IOCTL_ID_MAX) {
         return super::externalMethod(selector, arguments, NULL, this, NULL);
     }
     void *data = isSet ? (void *)arguments->structureInput : (void *)arguments->structureOutput;
@@ -404,4 +408,51 @@ IOReturn ItlNetworkUserClient::
 sTX_POWER_LEVEL(OSObject* target, void* data, bool isSet)
 {
     return kIOReturnSuccess;
+}
+
+IOReturn ItlNetworkUserClient::
+sJOIN_8021X(OSObject* target, void* data, bool isSet)
+{
+    ItlNetworkUserClient *that = OSDynamicCast(ItlNetworkUserClient, target);
+    struct ioctl_join_8021x *join = (struct ioctl_join_8021x *)data;
+    if (!isSet)
+        return kIOReturnError;
+    that->fDriver->joinSSID8021X(join->nwid.nwid, join->nwid.len);
+    return kIOReturnSuccess;
+}
+
+IOReturn ItlNetworkUserClient::
+sEAPOL_RX(OSObject* target, void* data, bool isSet)
+{
+    ItlNetworkUserClient *that = OSDynamicCast(ItlNetworkUserClient, target);
+    struct ioctl_eapol *eapol = (struct ioctl_eapol *)data;
+    if (isSet)
+        return kIOReturnError;
+    memset(eapol, 0, sizeof(*eapol));
+    eapol->version = IOCTL_VERSION;
+    if (!that->fDriver->eapolPop(eapol->data, &eapol->len))
+        return kIONoScanResult;
+    return kIOReturnSuccess;
+}
+
+IOReturn ItlNetworkUserClient::
+sEAPOL_TX(OSObject* target, void* data, bool isSet)
+{
+    ItlNetworkUserClient *that = OSDynamicCast(ItlNetworkUserClient, target);
+    struct ioctl_eapol *eapol = (struct ioctl_eapol *)data;
+    if (!isSet || eapol->len > EAPOL_MAX_FRAME_LEN)
+        return kIOReturnBadArgument;
+    return that->fDriver->eapolSend(eapol->data, eapol->len) == 0 ? kIOReturnSuccess : kIOReturnError;
+}
+
+IOReturn ItlNetworkUserClient::
+sPMK(OSObject* target, void* data, bool isSet)
+{
+    ItlNetworkUserClient *that = OSDynamicCast(ItlNetworkUserClient, target);
+    struct ioctl_pmk *pmk = (struct ioctl_pmk *)data;
+    if (!isSet)
+        return kIOReturnError;
+    IOReturn ret = that->fDriver->setPMK(pmk->pmk) == 0 ? kIOReturnSuccess : kIOReturnError;
+    explicit_bzero(pmk->pmk, sizeof(pmk->pmk));
+    return ret;
 }

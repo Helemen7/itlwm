@@ -289,6 +289,113 @@ void itlwm::associateSSID(const char *ssid, const char *pwd)
     }
 }
 
+
+#define EAPOL_QUEUE_LEN 16
+#define EAPOL_MAX_LEN   1500
+#define EAPOL_PKT_EAP_KEY 3
+
+struct eapol_entry {
+    uint32_t len;
+    uint8_t data[EAPOL_MAX_LEN];
+};
+
+static struct eapol_entry gEapolQueue[EAPOL_QUEUE_LEN];
+static uint32_t gEapolHead, gEapolCount;
+static IOSimpleLock *gEapolLock;
+
+/* Called from net80211 rx path: queue non-key EAPOL frames for userland. */
+static void itlwm_eapol_to_user(struct ieee80211com *ic, mbuf_t m)
+{
+    uint8_t hdr[sizeof(struct ether_header) + 4];
+    size_t total = mbuf_pkthdr_len(m);
+    size_t plen;
+    struct eapol_entry *e;
+    
+    if (gEapolLock == NULL || total < sizeof(hdr))
+        return;
+    mbuf_copydata(m, 0, sizeof(hdr), hdr);
+    if (hdr[sizeof(struct ether_header) + 1] == EAPOL_PKT_EAP_KEY)
+        return;
+    plen = 4 + (((size_t)hdr[sizeof(struct ether_header) + 2] << 8) | hdr[sizeof(struct ether_header) + 3]);
+    if (plen > total - sizeof(struct ether_header))
+        plen = total - sizeof(struct ether_header);
+    if (plen > EAPOL_MAX_LEN)
+        return;
+    IOSimpleLockLock(gEapolLock);
+    if (gEapolCount < EAPOL_QUEUE_LEN) {
+        e = &gEapolQueue[(gEapolHead + gEapolCount) % EAPOL_QUEUE_LEN];
+        mbuf_copydata(m, sizeof(struct ether_header), plen, e->data);
+        e->len = (uint32_t)plen;
+        gEapolCount++;
+    }
+    IOSimpleLockUnlock(gEapolLock);
+}
+
+bool itlwm::eapolPop(uint8_t *buf, uint32_t *len)
+{
+    bool ok = false;
+    
+    if (gEapolLock == NULL)
+        return false;
+    IOSimpleLockLock(gEapolLock);
+    if (gEapolCount > 0) {
+        struct eapol_entry *e = &gEapolQueue[gEapolHead];
+        memcpy(buf, e->data, e->len);
+        *len = e->len;
+        gEapolHead = (gEapolHead + 1) % EAPOL_QUEUE_LEN;
+        gEapolCount--;
+        ok = true;
+    }
+    IOSimpleLockUnlock(gEapolLock);
+    return ok;
+}
+
+int itlwm::eapolSend(const uint8_t *buf, uint32_t len)
+{
+    return ieee80211_send_eapol_raw(fHalService->get80211Controller(), buf, len);
+}
+
+/* Install the PMK (first 32 bytes of the EAP MSK) for the current AP. */
+int itlwm::setPMK(const uint8_t *pmk)
+{
+    struct ieee80211com *ic = fHalService->get80211Controller();
+    
+    if (ic->ic_bss == NULL || ic->ic_state < IEEE80211_S_ASSOC ||
+        !ieee80211_is_8021x_akm((enum ieee80211_akm)ic->ic_bss->ni_rsnakms))
+        return EINVAL;
+    if (ieee80211_pmksa_add(ic, (enum ieee80211_akm)ic->ic_bss->ni_rsnakms,
+                            ic->ic_bss->ni_macaddr, pmk, 0) == NULL)
+        return ENOMEM;
+    return 0;
+}
+
+void itlwm::joinSSID8021X(const char *ssid, size_t ssidlen)
+{
+    struct ieee80211com *ic = fHalService->get80211Controller();
+    if (ssidlen == 0 || ssidlen > IEEE80211_NWID_LEN)
+        return;
+    /* forget everything about earlier networks and EAP sessions */
+    if (ic->ic_state > IEEE80211_S_AUTH && ic->ic_bss != NULL)
+        IEEE80211_SEND_MGMT(ic, ic->ic_bss, IEEE80211_FC0_SUBTYPE_DEAUTH, IEEE80211_REASON_AUTH_LEAVE);
+    memset(&wpa, 0, sizeof(wpa));
+    wpa.i_enabled = 1;
+    wpa.i_protos = IEEE80211_WPA_PROTO_WPA1 | IEEE80211_WPA_PROTO_WPA2;
+    wpa.i_akms = IEEE80211_WPA_AKM_8021X | IEEE80211_WPA_AKM_SHA256_8021X;
+    memcpy(wpa.i_name, "zxy", strlen("zxy"));
+    memset(&nwkey, 0, sizeof(nwkey));
+    memset(&join, 0, sizeof(join));
+    join.i_wpaparams = wpa;
+    join.i_nwkey = nwkey;
+    join.i_flags = IEEE80211_JOIN_WPA | IEEE80211_JOIN_8021X | IEEE80211_JOIN_ANY;
+    join.i_len = ssidlen;
+    memcpy(join.i_nwid, ssid, ssidlen);
+    ieee80211_del_ess(ic, NULL, 0, 1);
+    if (ieee80211_add_ess(ic, &join) == 0)
+        ic->ic_flags |= IEEE80211_F_AUTO_JOIN;
+    ieee80211_deselect_ess(ic);
+    ieee80211_new_state(ic, IEEE80211_S_SCAN, -1);
+}
+
 bool itlwm::start(IOService *provider)
 {
     int boot_value = 0;
@@ -333,6 +440,10 @@ bool itlwm::start(IOService *provider)
         return false;
     }
     fHalService->initWithController(this, _fWorkloop, _fCommandGate);
+    if (gEapolLock == NULL)
+        gEapolLock = IOSimpleLockAlloc();
+    gEapolHead = gEapolCount = 0;
+    fHalService->get80211Controller()->ic_eapol_to_user = itlwm_eapol_to_user;
     
     if (PE_parse_boot_argn("-novht", &boot_value, sizeof(boot_value)))
         fHalService->get80211Controller()->ic_userflags |= IEEE80211_F_NOVHT;

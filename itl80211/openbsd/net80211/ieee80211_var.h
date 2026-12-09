@@ -417,6 +417,9 @@ struct ieee80211com {
 	void			(*ic_node_leave)(struct ieee80211com *,
 				    struct ieee80211_node *);
 	void			(*ic_updateslot)(struct ieee80211com *);
+	/* optional: hand non-key EAPOL frames to a userland 802.1X supplicant */
+	void			(*ic_eapol_to_user)(struct ieee80211com *,
+				    mbuf_t);
 	void			(*ic_updateedca)(struct ieee80211com *);
     void            (*ic_updatedtim)(struct ieee80211com *);
 	void			(*ic_set_tim)(struct ieee80211com *, int, int);

@@ -1140,6 +1140,9 @@ ieee80211_enqueue_data(struct ieee80211com *ic, mbuf_t m,
                     ifp->iface->inputPacket(m2, mbuf_len(m2));
             }
 #endif
+            if (ic->ic_eapol_to_user != NULL &&
+                ieee80211_is_8021x_akm((enum ieee80211_akm)ni->ni_rsnakms))
+                ic->ic_eapol_to_user(ic, m);
             ieee80211_eapol_key_input(ic, m, ni);
 #endif
         } else {

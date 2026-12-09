@@ -52,6 +52,10 @@ private:
     static IOReturn sSCAN_RESULT(OSObject* target, void* data, bool isSet);
     static IOReturn sTX_POWER_LEVEL(OSObject* target, void* data, bool isSet);
     static IOReturn sNW_BSSID(OSObject* target, void* data, bool isSet);
+    static IOReturn sJOIN_8021X(OSObject* target, void* data, bool isSet);
+    static IOReturn sEAPOL_RX(OSObject* target, void* data, bool isSet);
+    static IOReturn sEAPOL_TX(OSObject* target, void* data, bool isSet);
+    static IOReturn sPMK(OSObject* target, void* data, bool isSet);
     static const IOControlMethodAction sMethods[IOCTL_ID_MAX];
     
 private:

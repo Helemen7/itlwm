@@ -638,6 +638,44 @@ ieee80211_send_group_msg2(struct ieee80211com *ic, struct ieee80211_node *ni,
 }
 
 /*
+ * Send a raw EAPOL frame (EAP-Packet/Start/Logoff, built by a userland
+ * 802.1X supplicant) to the AP we are associated with.
+ */
+int
+ieee80211_send_eapol_raw(struct ieee80211com *ic, const u_int8_t *buf,
+                         size_t len)
+{
+    struct _ifnet *ifp = &ic->ic_if;
+    struct ieee80211_node *ni = ic->ic_bss;
+    struct ether_header *eh;
+    mbuf_t m;
+    int error;
+    
+    if (ni == NULL || ic->ic_state < IEEE80211_S_ASSOC || len < 4 ||
+        len > 1400)
+        return ENETDOWN;
+    m = ieee80211_get_eapol_key(MBUF_DONTWAIT, MT_DATA, (u_int)len);
+    if (m == NULL)
+        return ENOMEM;
+    mbuf_prepend(&m, sizeof(struct ether_header), MBUF_DONTWAIT);
+    if (m == NULL)
+        return ENOMEM;
+    eh = mtod(m, struct ether_header *);
+    eh->ether_type = htons(ETHERTYPE_PAE);
+    IEEE80211_ADDR_COPY(eh->ether_shost, ic->ic_myaddr);
+    IEEE80211_ADDR_COPY(eh->ether_dhost, ni->ni_macaddr);
+    memcpy(&eh[1], buf, len);
+    mbuf_pkthdr_setlen(m, sizeof(*eh) + len);
+    mbuf_setlen(m, sizeof(*eh) + len);
+    
+    error = ifq_enqueue(&ifp->if_snd, m);
+    if (error)
+        return error;
+    (*ifp->if_start)(ifp);
+    return 0;
+}
+
+/*
  * EAPOL-Key Request frames are sent by the supplicant to request that the
  * authenticator initiates either a 4-Way Handshake or Group Key Handshake,
  * or to report a MIC failure in a TKIP MSDU.

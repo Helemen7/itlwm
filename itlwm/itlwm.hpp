@@ -82,6 +82,12 @@ public:
     void releaseAll();
     void joinSSID(const char *ssid, const char *pwd);
     void associateSSID(const char *ssid, const char *pwd);
+    
+    //802.1X (WPA/WPA2-Enterprise): EAP itself runs in a userland supplicant
+    void joinSSID8021X(const char *ssid, size_t len);
+    bool eapolPop(uint8_t *buf, uint32_t *len);
+    int eapolSend(const uint8_t *buf, uint32_t len);
+    int setPMK(const uint8_t *pmk);
     void watchdogAction(IOTimerEventSource *timer);
     
     bool initPCIPowerManagment(IOPCIDevice *provider);
